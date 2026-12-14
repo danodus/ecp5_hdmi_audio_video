@@ -14,11 +14,10 @@ module hdmi_packet_picker #(
     input  wire [4:0]  packet_pixel_counter,
     input  wire [AUDIO_BIT_WIDTH-1:0] audio_sample_word_0,
     input  wire [AUDIO_BIT_WIDTH-1:0] audio_sample_word_1,
-    output wire [23:0] header,
-    output wire [55:0] sub_0,
-    output wire [55:0] sub_1,
-    output wire [55:0] sub_2,
-    output wire [55:0] sub_3
+    // The packet assembler consumes one header bit and two bits from each
+    // subpacket per pixel. Selecting those bits here instead of muxing the
+    // whole 248-bit packet pays the packet-type mux only nine times.
+    output wire [8:0]  packet_bits
 );
 
     reg [7:0] packet_type;
@@ -108,35 +107,65 @@ module hdmi_packet_picker #(
         .sub_0(sub_aif_0), .sub_1(sub_aif_1), .sub_2(sub_aif_2), .sub_3(sub_aif_3)
     );
 
-    assign header = (packet_type == 8'd1) ? header_acr :
-                    (packet_type == 8'd2) ? header_asp :
-                    (packet_type == 8'h82) ? header_avi :
-                    (packet_type == 8'h83) ? header_spd :
-                    (packet_type == 8'h84) ? header_aif : 24'd0;
+    // Packet-type is chosen once per 32-pixel packet. The assembler reads one
+    // header bit and two bits from each subpacket on every pixel, so select
+    // those bits before the packet-type mux. This turns a 248-bit 5-way mux
+    // into nine 5-way muxes plus a small bit index.
+    wire [4:0] hdr_idx = (packet_pixel_counter < 5'd24) ? packet_pixel_counter : 5'd0;
+    wire [5:0] sub_idx = (packet_pixel_counter < 5'd28) ? {packet_pixel_counter, 1'b0} : 6'd0;
 
-    assign sub_0 = (packet_type == 8'd1) ? sub_acr_0 :
-                   (packet_type == 8'd2) ? sub_asp_0 :
-                   (packet_type == 8'h82) ? sub_avi_0 :
-                   (packet_type == 8'h83) ? sub_spd_0 :
-                   (packet_type == 8'h84) ? sub_aif_0 : 56'd0;
+    reg       h_bit;
+    reg [1:0] s0_bits, s1_bits, s2_bits, s3_bits;
 
-    assign sub_1 = (packet_type == 8'd1) ? sub_acr_1 :
-                   (packet_type == 8'd2) ? sub_asp_1 :
-                   (packet_type == 8'h82) ? sub_avi_1 :
-                   (packet_type == 8'h83) ? sub_spd_1 :
-                   (packet_type == 8'h84) ? sub_aif_1 : 56'd0;
+    always @(*) begin
+        h_bit   = 1'b0;
+        s0_bits = 2'b00;
+        s1_bits = 2'b00;
+        s2_bits = 2'b00;
+        s3_bits = 2'b00;
+        case (packet_type)
+            8'd1: begin
+                h_bit   = header_acr[hdr_idx];
+                s0_bits = sub_acr_0[sub_idx +: 2];
+                s1_bits = sub_acr_1[sub_idx +: 2];
+                s2_bits = sub_acr_2[sub_idx +: 2];
+                s3_bits = sub_acr_3[sub_idx +: 2];
+            end
+            8'd2: begin
+                h_bit   = header_asp[hdr_idx];
+                s0_bits = sub_asp_0[sub_idx +: 2];
+                s1_bits = sub_asp_1[sub_idx +: 2];
+                s2_bits = sub_asp_2[sub_idx +: 2];
+                s3_bits = sub_asp_3[sub_idx +: 2];
+            end
+            8'h82: begin
+                h_bit   = header_avi[hdr_idx];
+                s0_bits = sub_avi_0[sub_idx +: 2];
+                s1_bits = sub_avi_1[sub_idx +: 2];
+                s2_bits = sub_avi_2[sub_idx +: 2];
+                s3_bits = sub_avi_3[sub_idx +: 2];
+            end
+            8'h83: begin
+                h_bit   = header_spd[hdr_idx];
+                s0_bits = sub_spd_0[sub_idx +: 2];
+                s1_bits = sub_spd_1[sub_idx +: 2];
+                s2_bits = sub_spd_2[sub_idx +: 2];
+                s3_bits = sub_spd_3[sub_idx +: 2];
+            end
+            8'h84: begin
+                h_bit   = header_aif[hdr_idx];
+                s0_bits = sub_aif_0[sub_idx +: 2];
+                s1_bits = sub_aif_1[sub_idx +: 2];
+                s2_bits = sub_aif_2[sub_idx +: 2];
+                s3_bits = sub_aif_3[sub_idx +: 2];
+            end
+            default: begin end
+        endcase
+    end
 
-    assign sub_2 = (packet_type == 8'd1) ? sub_acr_2 :
-                   (packet_type == 8'd2) ? sub_asp_2 :
-                   (packet_type == 8'h82) ? sub_avi_2 :
-                   (packet_type == 8'h83) ? sub_spd_2 :
-                   (packet_type == 8'h84) ? sub_aif_2 : 56'd0;
-
-    assign sub_3 = (packet_type == 8'd1) ? sub_acr_3 :
-                   (packet_type == 8'd2) ? sub_asp_3 :
-                   (packet_type == 8'h82) ? sub_avi_3 :
-                   (packet_type == 8'h83) ? sub_spd_3 :
-                   (packet_type == 8'h84) ? sub_aif_3 : 56'd0;
+    assign packet_bits = {h_bit,
+                          s3_bits[0], s2_bits[0], s1_bits[0], s0_bits[0],
+                          s3_bits[1], s2_bits[1], s1_bits[1], s0_bits[1]};
 
     always @(posedge clk_pixel) begin
         if (sample_buffer_used)

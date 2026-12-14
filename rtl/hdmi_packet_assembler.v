@@ -5,11 +5,7 @@ module hdmi_packet_assembler (
     input  wire        clk_pixel,
     input  wire        reset,
     input  wire        data_island_period,
-    input  wire [23:0] header,
-    input  wire [55:0] sub_0,
-    input  wire [55:0] sub_1,
-    input  wire [55:0] sub_2,
-    input  wire [55:0] sub_3,
+    input  wire [8:0]  packet_bits,
     output wire [8:0]  packet_data,
     output reg  [4:0]  counter
 );
@@ -20,13 +16,29 @@ module hdmi_packet_assembler (
     reg [7:0] parity_3;
     reg [7:0] parity_4;
 
-    wire [5:0] counter_t2;
-    wire [5:0] counter_t2_p1;
-    wire [63:0] bch_0;
-    wire [63:0] bch_1;
-    wire [63:0] bch_2;
-    wire [63:0] bch_3;
-    wire [31:0] bch4;
+    // packet_bits carries the selected header bit (bit 8), one bit from each
+    // subpacket at counter*2 (bits 7:4), and the same at counter*2 + 1
+    // (bits 3:0). The parity bytes are still local, so the packet_data bits
+    // that come from parity are selected here instead of in the sidebar.
+    wire       h_bit = packet_bits[8];
+    wire [3:0] s_bit = packet_bits[7:4];
+    wire [3:0] s_bit_n = packet_bits[3:0];
+
+    // In the parity phase (counter >= 28) the packet bit comes from the local
+    // parity byte instead of the sidebar. counter*2 - 56 == 2*(counter-28),
+    // so the index is just a shift of the low counter bits.
+    wire [2:0] p_idx  = {counter[1:0], 1'b0};
+    wire [2:0] p_idx_n = p_idx + 3'd1;
+
+    wire h_sel = (counter >= 5'd24) ? parity_4[counter[2:0]] : h_bit;
+    wire p0    = (counter >= 5'd28) ? parity_0[p_idx]   : s_bit[0];
+    wire p1    = (counter >= 5'd28) ? parity_1[p_idx]   : s_bit[1];
+    wire p2    = (counter >= 5'd28) ? parity_2[p_idx]   : s_bit[2];
+    wire p3    = (counter >= 5'd28) ? parity_3[p_idx]   : s_bit[3];
+    wire p0_n  = (counter >= 5'd28) ? parity_0[p_idx_n] : s_bit_n[0];
+    wire p1_n  = (counter >= 5'd28) ? parity_1[p_idx_n] : s_bit_n[1];
+    wire p2_n  = (counter >= 5'd28) ? parity_2[p_idx_n] : s_bit_n[2];
+    wire p3_n  = (counter >= 5'd28) ? parity_3[p_idx_n] : s_bit_n[3];
 
     wire [7:0] parity_next_0;
     wire [7:0] parity_next_1;
@@ -38,19 +50,10 @@ module hdmi_packet_assembler (
     wire [7:0] parity_next_next_2;
     wire [7:0] parity_next_next_3;
 
-    assign counter_t2 = {counter, 1'b0};
-    assign counter_t2_p1 = {counter, 1'b1};
-
-    assign bch_0 = {parity_0, sub_0};
-    assign bch_1 = {parity_1, sub_1};
-    assign bch_2 = {parity_2, sub_2};
-    assign bch_3 = {parity_3, sub_3};
-    assign bch4 = {parity_4, header};
-
     assign packet_data = {
-        bch_3[counter_t2_p1], bch_2[counter_t2_p1], bch_1[counter_t2_p1], bch_0[counter_t2_p1],
-        bch_3[counter_t2], bch_2[counter_t2], bch_1[counter_t2], bch_0[counter_t2],
-        bch4[counter]
+        p3_n, p2_n, p1_n, p0_n,
+        p3,   p2,   p1,   p0,
+        h_sel
     };
 
     function [7:0] next_ecc;
@@ -61,16 +64,16 @@ module hdmi_packet_assembler (
         end
     endfunction
 
-    assign parity_next_0 = next_ecc(parity_0, sub_0[counter_t2]);
-    assign parity_next_1 = next_ecc(parity_1, sub_1[counter_t2]);
-    assign parity_next_2 = next_ecc(parity_2, sub_2[counter_t2]);
-    assign parity_next_3 = next_ecc(parity_3, sub_3[counter_t2]);
-    assign parity_next_4 = next_ecc(parity_4, header[counter]);
+    assign parity_next_0 = next_ecc(parity_0, s_bit[0]);
+    assign parity_next_1 = next_ecc(parity_1, s_bit[1]);
+    assign parity_next_2 = next_ecc(parity_2, s_bit[2]);
+    assign parity_next_3 = next_ecc(parity_3, s_bit[3]);
+    assign parity_next_4 = next_ecc(parity_4, h_bit);
 
-    assign parity_next_next_0 = next_ecc(parity_next_0, sub_0[counter_t2_p1]);
-    assign parity_next_next_1 = next_ecc(parity_next_1, sub_1[counter_t2_p1]);
-    assign parity_next_next_2 = next_ecc(parity_next_2, sub_2[counter_t2_p1]);
-    assign parity_next_next_3 = next_ecc(parity_next_3, sub_3[counter_t2_p1]);
+    assign parity_next_next_0 = next_ecc(parity_next_0, s_bit_n[0]);
+    assign parity_next_next_1 = next_ecc(parity_next_1, s_bit_n[1]);
+    assign parity_next_next_2 = next_ecc(parity_next_2, s_bit_n[2]);
+    assign parity_next_next_3 = next_ecc(parity_next_3, s_bit_n[3]);
 
     always @(posedge clk_pixel) begin
         if (reset)

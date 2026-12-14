@@ -124,8 +124,7 @@ module hdmi #(
     reg data_island_preamble;
     reg data_island_period;
 
-    wire [23:0] pkt_header;
-    wire [55:0] pkt_sub_0, pkt_sub_1, pkt_sub_2, pkt_sub_3;
+    wire [8:0] pkt_bits;
     wire video_field_end;
     wire [4:0] packet_pixel_counter;
     wire [8:0] packet_data;
@@ -200,18 +199,14 @@ module hdmi #(
                 .packet_pixel_counter(packet_pixel_counter),
                 .audio_sample_word_0(audio_sample_word_0),
                 .audio_sample_word_1(audio_sample_word_1),
-                .header(pkt_header),
-                .sub_0(pkt_sub_0), .sub_1(pkt_sub_1),
-                .sub_2(pkt_sub_2), .sub_3(pkt_sub_3)
+                .packet_bits(pkt_bits)
             );
 
             hdmi_packet_assembler u_packet_assembler (
                 .clk_pixel(clk_pixel),
                 .reset(reset),
                 .data_island_period(data_island_period),
-                .header(pkt_header),
-                .sub_0(pkt_sub_0), .sub_1(pkt_sub_1),
-                .sub_2(pkt_sub_2), .sub_3(pkt_sub_3),
+                .packet_bits(pkt_bits),
                 .packet_data(packet_data),
                 .counter(packet_pixel_counter)
             );

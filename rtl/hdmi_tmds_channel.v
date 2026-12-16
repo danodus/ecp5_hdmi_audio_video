@@ -11,16 +11,20 @@ module hdmi_tmds_channel #(
     input  wire [2:0] mode,
     output reg  [9:0] tmds
 );
-
     localparam [9:0] TMDS_IDLE = 10'b1101010100;
 
-    reg signed [4:0] acc;
+    reg signed [3:0] acc_h;      // signed disparity accumulator / 2
     reg [8:0] q_m;
+    reg [8:0] q_m_r;
+    reg signed [3:0] d_r;        // (#ones in q_m[7:0]) - 4
+    reg [2:0] mode_r;
+    reg [3:0] data_island_data_r;
+    reg [1:0] control_data_r;
     wire [9:0] video_coding;
     wire [3:0] N1D;
-    wire signed [4:0] N1q_m07;
-    wire signed [4:0] N0q_m07;
-    wire signed [4:0] acc_add;
+    wire [3:0] N1q_comb;
+    wire signed [3:0] d_comb;
+    reg signed [3:0] val;
     reg [9:0] q_out;
 
     integer i;
@@ -31,17 +35,23 @@ module hdmi_tmds_channel #(
     reg [9:0] data_guard_band;
 
     initial tmds = TMDS_IDLE;
-    initial acc = 5'sd0;
+    initial acc_h = 4'sd0;
+    initial q_m_r = 9'd0;
+    initial d_r = 4'sd0;
+    initial mode_r = 3'd0;
+    initial data_island_data_r = 4'd0;
+    initial control_data_r = 2'd0;
 
     assign video_coding = q_out;
 
     assign N1D = video_data[0] + video_data[1] + video_data[2] + video_data[3] +
                  video_data[4] + video_data[5] + video_data[6] + video_data[7];
 
-    assign N1q_m07 = (q_m[0] + q_m[1] + q_m[2] + q_m[3] +
-                      q_m[4] + q_m[5] + q_m[6] + q_m[7]);
-    assign N0q_m07 = 5'sd8 - N1q_m07;
+    assign N1q_comb = q_m[0] + q_m[1] + q_m[2] + q_m[3] +
+                      q_m[4] + q_m[5] + q_m[6] + q_m[7];
+    assign d_comb = N1q_comb - 4'd4;
 
+    // Stage 1: transition-minimized word and its balanced-disparity term.
     always @(*) begin
         if (N1D > 4'd4 || (N1D == 4'd4 && video_data[0] == 1'b0)) begin
             q_m[0] = video_data[0];
@@ -54,30 +64,41 @@ module hdmi_tmds_channel #(
                 q_m[i + 1] = q_m[i] ^ video_data[i + 1];
             q_m[8] = 1'b1;
         end
+    end
 
-        if (acc == 5'sd0 || (N1q_m07 == N0q_m07)) begin
-            if (q_m[8]) begin
-                acc_add = N1q_m07 - N0q_m07;
-                q_out = {~q_m[8], q_m[8], q_m[7:0]};
+    always @(posedge clk_pixel) begin
+        q_m_r <= q_m;
+        d_r <= d_comb;
+        mode_r <= mode;
+        data_island_data_r <= data_island_data;
+        control_data_r <= control_data;
+    end
+
+    // Stage 2: DC balance and output coding using registered q_m/d.
+    always @(*) begin
+        if (acc_h == 4'sd0 || d_r == 4'sd0) begin
+            if (q_m_r[8]) begin
+                val = d_r;
+                q_out = {2'b01, q_m_r[7:0]};
             end else begin
-                acc_add = N0q_m07 - N1q_m07;
-                q_out = {~q_m[8], q_m[8], ~q_m[7:0]};
+                val = -d_r;
+                q_out = {2'b10, ~q_m_r[7:0]};
             end
-        end else if ((acc > 5'sd0 && N1q_m07 > N0q_m07) ||
-                     (acc < 5'sd0 && N1q_m07 < N0q_m07)) begin
-            q_out = {1'b1, q_m[8], ~q_m[7:0]};
-            acc_add = (N0q_m07 - N1q_m07) + (q_m[8] ? 5'sd2 : 5'sd0);
+        end else if ((acc_h > 4'sd0 && d_r > 4'sd0) ||
+                     (acc_h < 4'sd0 && d_r < 4'sd0)) begin
+            val = -d_r + (q_m_r[8] ? 4'sd1 : 4'sd0);
+            q_out = {1'b1, q_m_r[8], ~q_m_r[7:0]};
         end else begin
-            q_out = {1'b0, q_m[8], q_m[7:0]};
-            acc_add = (N1q_m07 - N0q_m07) - (~q_m[8] ? 5'sd2 : 5'sd0);
+            val = q_m_r[8] ? d_r : (d_r - 4'sd1);
+            q_out = {1'b0, q_m_r[8], q_m_r[7:0]};
         end
     end
 
     always @(posedge clk_pixel)
-        acc <= (mode != 3'd1) ? 5'sd0 : acc + acc_add;
+        acc_h <= (mode_r != 3'd1) ? 4'sd0 : acc_h + val;
 
     always @(*) begin
-        case (control_data)
+        case (control_data_r)
             2'b00: control_coding = 10'b1101010100;
             2'b01: control_coding = 10'b0010101011;
             2'b10: control_coding = 10'b0101010100;
@@ -86,7 +107,7 @@ module hdmi_tmds_channel #(
     end
 
     always @(*) begin
-        case (data_island_data)
+        case (data_island_data_r)
             4'b0000: terc4_coding = 10'b1010011100;
             4'b0001: terc4_coding = 10'b1001100011;
             4'b0010: terc4_coding = 10'b1011100100;
@@ -117,7 +138,7 @@ module hdmi_tmds_channel #(
         if (CN == 1 || CN == 2)
             data_guard_band = 10'b0100110011;
         else begin
-            case (control_data)
+            case (control_data_r)
                 2'b00: data_guard_band = 10'b1010001110;
                 2'b01: data_guard_band = 10'b1001110001;
                 2'b10: data_guard_band = 10'b0101100011;
@@ -127,7 +148,7 @@ module hdmi_tmds_channel #(
     end
 
     always @(posedge clk_pixel) begin
-        case (mode)
+        case (mode_r)
             3'd0: tmds <= control_coding;
             3'd1: tmds <= video_coding;
             3'd2: tmds <= video_guard_band;
@@ -136,5 +157,4 @@ module hdmi_tmds_channel #(
             default: tmds <= TMDS_IDLE;
         endcase
     end
-
 endmodule

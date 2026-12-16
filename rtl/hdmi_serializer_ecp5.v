@@ -24,15 +24,26 @@ module hdmi_serializer_ecp5 #(
     reg [9:0] shift_clock;
 
     // Match emard hdmi_interface / xgsoc: load every 5th serial clock, DVI clock char 10'h3e0
-    reg [3:0] ctr_mod5;
-    reg       shift_ld;
-
-    always @(posedge clk_serial) begin
-        shift_ld <= (ctr_mod5 == 4'd4);
-        ctr_mod5 <= (ctr_mod5 == 4'd4) ? 4'd0 : ctr_mod5 + 4'd1;
+    // Per-channel one-hot ring load phase keeps the load-mux fanout local
+    // and removes the compare/increment path at 375 MHz.
+    reg [4:0] phase_b, phase_g, phase_r, phase_clk;
+    // phase[4] starts set so the load edge matches the original registered
+    // compare (shift_ld) phase relative to GSR reset/power-on.
+    initial begin
+        phase_b = 5'b10000;
+        phase_g = 5'b10000;
+        phase_r = 5'b10000;
+        phase_clk = 5'b10000;
     end
 
-    assign tmds_shift_load = shift_ld;
+    always @(posedge clk_serial) begin
+        phase_b <= {phase_b[3:0], phase_b[4]};
+        phase_g <= {phase_g[3:0], phase_g[4]};
+        phase_r <= {phase_r[3:0], phase_r[4]};
+        phase_clk <= {phase_clk[3:0], phase_clk[4]};
+    end
+
+    assign tmds_shift_load = phase_b[4];
 
     always @(posedge clk_serial) begin
         if (reset) begin
@@ -41,10 +52,15 @@ module hdmi_serializer_ecp5 #(
             tmds_shift_2 <= 10'd0;
             shift_clock  <= 10'h3e0;
         end else begin
-            tmds_shift_0 <= tmds_shift_load ? tmds_internal_0 : tmds_shift_0[9:2];
-            tmds_shift_1 <= tmds_shift_load ? tmds_internal_1 : tmds_shift_1[9:2];
-            tmds_shift_2 <= tmds_shift_load ? tmds_internal_2 : tmds_shift_2[9:2];
-            shift_clock  <= tmds_shift_load ? 10'h3e0 : shift_clock[9:2];
+            // Fill the vacated top two bits with a non-constant value so
+            // Yosys maps the load as a DI mux instead of driving the FF
+            // async-reset pin from the load phase (which becomes the
+            // 375 MHz critical path).  The duplicates shift out before the
+            // next load, so behaviour is unchanged.
+            tmds_shift_0 <= phase_b[4] ? tmds_internal_0 : {tmds_shift_0[9], tmds_shift_0[9], tmds_shift_0[9:2]};
+            tmds_shift_1 <= phase_g[4] ? tmds_internal_1 : {tmds_shift_1[9], tmds_shift_1[9], tmds_shift_1[9:2]};
+            tmds_shift_2 <= phase_r[4] ? tmds_internal_2 : {tmds_shift_2[9], tmds_shift_2[9], tmds_shift_2[9:2]};
+            shift_clock  <= phase_clk[4] ? 10'h3e0 : {shift_clock[9], shift_clock[9], shift_clock[9:2]};
         end
     end
 
